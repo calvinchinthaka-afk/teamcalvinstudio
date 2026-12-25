@@ -63,7 +63,7 @@ form{display:flex;gap:6px;margin-bottom:14px}form input,form select{flex:1;backg
 <button class="btn primary">Add</button></form><div id="tlist"></div></section>
 <section id="devices" hidden></section>
 <section id="pair" hidden><div class="empty"><p><b>Private page.</b> Enter your pairing code to use Engagement Studio on this device.<br>
-<small>Get a code from a device that's already paired (Devices → Pair another device).</small></p>
+<small>Get a code from a device that's already paired (Devices → Pair another device), or on the Mac double-click <b>Pair Engagement Studio</b>.</small></p>
 <form id="pairf"><input id="code" placeholder="8-character code" autocapitalize="characters" autocomplete="one-time-code" maxlength="9"><button class="btn primary">Pair</button></form></div></section>
 </main><div class="toast" id="toast"></div>
 <script>
@@ -80,6 +80,12 @@ async function call(u,opt={}){
 }
 const get=async u=>(await call(u)).json();
 const post=(u,b)=>call(u,{method:"POST",body:JSON.stringify(b||{})});
+// post and make sure it worked: shows a message and returns false if it didn't
+async function send(u,b){
+  try{const r=await post(u,b);if(r.ok)return true;toast((await r.json().catch(()=>({}))).error||"That didn't save. Try again.",4000)}
+  catch(e){if(e.message!=="not paired")toast("No connection: that didn't save. Try again.",4000)}
+  return false;
+}
 function copy(ta){
   ta.focus();ta.select();ta.setSelectionRange(0,ta.value.length);
   let ok=false;try{ok=document.execCommand("copy")}catch{}
@@ -96,6 +102,8 @@ async function load(){
   $("#stats").innerHTML=[["Waiting",s.waiting],["Done today",s.done_today],["Done this week",s.done_week],["Accounts this week",s.accounts_week]]
     .map(([l,v])=>`<div class="stat"><b>${v}</b><small>${l}</small></div>`).join("");
   document.title=s.waiting?`(${s.waiting}) Engagement Studio`:"Engagement Studio";
+  // keep anything typed but not saved yet
+  const typed={};for(const ta of document.querySelectorAll("#list textarea"))if(ta.value!==ta.defaultValue)typed[ta.closest(".card").dataset.id]=ta.value;
   $("#list").innerHTML=d.drafts.length?d.drafts.map(r=>`
    <div class="card ${r.status!=="new"?"done":""}" data-id="${r.id}">
     <img src="${esc(r.image)}" alt="" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">
@@ -108,19 +116,25 @@ async function load(){
       <button class="btn ghost" data-a="redraft">Rewrite</button>
       <button class="btn ghost" data-a="skip">Skip</button></div>`:`<small>${r.status==="done"?"Posted":"Skipped"}</small>`}
     </div></div>`).join(""):`<div class="empty">No ${GROUP==="brand"?"brand":"people"} comments waiting. Press ↻ for 5 new brands and 5 new people.</div>`;
+  for(const id in typed){const ta=document.querySelector(`#list .card[data-id="${id}"] textarea`);if(ta)ta.value=typed[id]}
 }
+$("#list").addEventListener("change",async e=>{const ta=e.target.closest("textarea");if(!ta||!ta.value.trim())return;
+  const v=ta.value;if(await send(`/drafts/${ta.closest(".card").dataset.id}/edit`,{comment:v}))ta.defaultValue=v});
 $("#list").addEventListener("click",async e=>{
   const b=e.target.closest("button[data-a]");if(!b)return;
   const card=b.closest(".card"),id=card.dataset.id,ta=card.querySelector("textarea");
   if(b.dataset.a==="open"){
     copy(ta);window.open(b.dataset.url,"_blank");
+    b.disabled=true;
+    if(!await send(`/drafts/${id}/done`,{comment:ta.value})){b.disabled=false;return}
     card.querySelector(".row").outerHTML='<small style="color:var(--ok);font-weight:600">Posted ✓ moved to Archive</small>';
-    await post(`/drafts/${id}/done`,{comment:ta.value});
     toast("Copied and marked posted: like the post, then paste",2600);
     setTimeout(load,1500);return;
   }
-  if(b.dataset.a==="redraft"){b.textContent="Rewriting…";b.disabled=true}
-  await post(`/drafts/${id}/${b.dataset.a}`);load();
+  if(b.dataset.a==="redraft"){b.textContent="Rewriting…"}
+  b.disabled=true;
+  if(await send(`/drafts/${id}/${b.dataset.a}`))ta.value=ta.defaultValue;
+  load().catch(()=>{});
 });
 const dayKey=t=>{const d=new Date(t);return d.getFullYear()+"-"+(d.getMonth()+1)+"-"+d.getDate()};
 function dayLabel(t){
@@ -150,8 +164,8 @@ async function loadA(){
   $("#alist").innerHTML=html;
 }
 $("#alist").addEventListener("click",async e=>{const b=e.target.closest("button[data-a]");if(!b)return;
-  if(b.dataset.a==="engaged"){await post("/targets/engaged",{username:b.dataset.u,how:"replied or followed back"});toast("Marked engaged: they'll come back after their 14-day rest");return loadA()}
-  await post(`/drafts/${b.closest(".arc").dataset.id}/restore`);toast("Back in the queue");loadA()});
+  if(b.dataset.a==="engaged"){if(!await send("/targets/engaged",{username:b.dataset.u,how:"replied or followed back"}))return;toast("Marked engaged: they'll come back after their 14-day rest");return loadA()}
+  if(!await send(`/drafts/${b.closest(".arc").dataset.id}/restore`))return;toast("Back in the queue");loadA()});
 async function loadT(){
   const t=await get("/targets");
   const day=d=>new Date(d).toLocaleDateString("en-GB",{day:"numeric",month:"short"});
@@ -168,7 +182,8 @@ async function loadT(){
    <button class="btn ghost" data-u="${esc(x.username)}" data-a="remove">Remove</button></div>`}).join("");
 }
 $("#tlist").addEventListener("click",async e=>{const b=e.target.closest("button");if(!b)return;
-  await post("/targets/"+b.dataset.a,{username:b.dataset.u});loadT()});
+  if(b.dataset.a==="remove"&&!confirm(`Remove @${b.dataset.u} from the list?`))return;
+  if(await send("/targets/"+b.dataset.a,{username:b.dataset.u}))loadT()});
 $("#add").addEventListener("submit",async e=>{e.preventDefault();
   const r=await post("/targets",{username:$("#handle").value,kind:$("#kind").value});
   if(!r.ok)return toast((await r.json()).error);$("#handle").value="";loadT()});
@@ -182,13 +197,13 @@ async function pollRun(){
     if(s.made!==last){last=s.made;load()}
     if(!s.running){
       load();
-      toast(s.error||(s.made>=s.want?`${s.brand} brands and ${s.person} people ready`:s.made?`Found ${s.brand} brands and ${s.person} people: add more accounts for a full five each`:"No fresh posts right now: add more accounts or try later"),s.made>=s.want&&!s.error?2200:4500);
+      toast(s.error||(s.made>=s.want?`${s.brand} brands and ${s.person} people ready`:s.made?`Found ${s.brand} brands and ${s.person} people. Most other accounts are resting; new ones are checked on every refresh`:"Nothing new right now: most accounts are resting or haven't posted. New ones are checked on every refresh, so try again later"),s.made>=s.want&&!s.error?2200:4500);
       return;
     }
     await new Promise(r=>setTimeout(r,2500));
   }
 }
-runBtn.onclick=async()=>{showRun({running:true,made:0,want:10,brand:0,person:0});if($("#queue").hidden)tab("brands");await post("/run");pollRun()};
+runBtn.onclick=async()=>{showRun({running:true,made:0,want:10,brand:0,person:0});if($("#queue").hidden)tab("brands");if(await send("/run"))pollRun();else showRun({running:false})};
 const TABS={brands:"tBrands",people:"tPeople",archive:"tArchive",targets:"tTargets",devices:"tDevices"};
 const SECT={brands:"queue",people:"queue"};
 const tab=q=>{for(const k of ["queue","archive","targets","devices"])$("#"+k).hidden=(SECT[q]||q)!==k;
@@ -201,9 +216,13 @@ async function loadD(){
   $("#devices").innerHTML=`<div class="card" style="display:block">
    <h3 style="margin-top:0">Paired devices</h3>
    ${d.map(x=>`<div class="t"><div class="n"><b>${esc(x.label||"Device")}</b> <small>paired ${esc(new Date(x.paired_at).toLocaleDateString("en-GB"))}${x.last_seen?" · last used "+esc(new Date(x.last_seen).toLocaleString("en-GB",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})):""}</small></div></div>`).join("")}
+   <p class="why" id="health">Checking connections…</p>
    <div class="row" style="margin-top:12px"><button class="btn primary" id="dnew">Pair another device</button><button class="btn ghost" id="dout">Unpair all devices</button></div>
    <div id="dcode"></div>
    <p class="why">Only paired devices can see your comments or accounts. A pairing code works once and expires after 15 minutes. If you lose a phone, press Unpair all devices, then pair again.</p></div>`;
+  get("/health").then(h=>{const w={ok:"working",limit:"hourly limit reached",down:"NOT working"};
+    $("#health").textContent=`Instagram: ${w[h.instagram]||"unknown"} · Claude: ${w[h.claude]||"unknown"} · Last refresh: ${h.last_refresh?new Date(h.last_refresh).toLocaleString("en-GB",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}):"never"}${h.last_error?" ("+h.last_error+")":""}`})
+    .catch(()=>{$("#health").textContent="Couldn't check the connections."});
   $("#dnew").onclick=async()=>{const c=await (await post("/pair/new")).json();
     $("#dcode").innerHTML=`<p>On the new device open this page and enter:</p><p style="font:700 28px ui-monospace,monospace;letter-spacing:4px;margin:6px 0">${esc(c.code.slice(0,4))} ${esc(c.code.slice(4))}</p><p class="why">Expires at ${esc(new Date(c.expires).toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"}))}.</p>`};
   $("#dout").onclick=async()=>{if(!confirm("Unpair every device, including this one? You'll need a new pairing code to get back in."))return;
@@ -217,5 +236,5 @@ $("#pairf").addEventListener("submit",async e=>{e.preventDefault();
   KEY=j.key;try{localStorage.setItem("es_key",KEY)}catch{toast("This browser won't remember the pairing (private mode?)",4000)}
   location.reload()});
 if(!KEY)needPair();
-else{load().catch(()=>{});setInterval(()=>{if(!$("#queue").hidden)load().catch(()=>{})},60000);get("/run").then(s=>{if(s.running)pollRun()}).catch(()=>{})}
+else{load().catch(()=>{});setInterval(()=>{if(!$("#queue").hidden&&!document.hidden&&document.activeElement?.tagName!=="TEXTAREA")load().catch(()=>{})},60000);get("/run").then(s=>{if(s.running)pollRun()}).catch(()=>{})}
 </script></body></html>
